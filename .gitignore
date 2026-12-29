@@ -7,3 +7,4 @@ tplink-mcp
 tplink-mcp-*
 *.exe
 *.test
+*.exe~

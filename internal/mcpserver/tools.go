@@ -21,7 +21,11 @@ const instructions = `Manage a TP-LINK TL-ER6220T (v1) router through its local 
 Read tools are always available. Writing requires TPLINK_MCP_ALLOW_WRITE=true on the server
 and confirm=true on the call. Use list_resources / describe_resource to learn resource names,
 wire fields, modes, and enums; prefer read_resource over router_query. Mutations are not saved
-until save_config (or router_mutate with save=true) is called.`
+until save_config (or router_mutate with save=true) is called.
+Traffic capture tools are capture_start, capture_status, capture_stop and capture_download.
+They capture on the router's WAN/VPN interfaces. capture_start and capture_stop require the write
+gate and confirm=true; capture_start returns immediately and the capture keeps running until its
+time elapses or capture_stop is called. Download only after the capture is no longer running.`
 
 // Server is an MCP server bound to one router.
 type Server struct {
@@ -248,5 +252,82 @@ func (s *Server) registerTools() {
 			return toolError(err)
 		}
 		return toolJSON(map[string]any{"saved": true})
+	})
+
+	s.mcp.AddTool(mcp.NewTool("capture_start",
+		mcp.WithDescription("Start a traffic capture on the router's WAN/VPN interfaces via SLP capture.start and return immediately. Requires TPLINK_MCP_ALLOW_WRITE=true and confirm=true. Poll capture_status, stop with capture_stop, then download with capture_download. The router limits duration and file size by available capture memory, so prefer filters or segments for long, busy captures."),
+		mcp.WithString("interfaces", mcp.DefaultString("ALL"), mcp.Description("Interfaces to capture: ALL (default) or one WAN/VPN interface name such as GE1.")),
+		mcp.WithString("direction", mcp.DefaultString("BOTH"), mcp.Enum("BOTH", "RX", "TX", "RX,TX"), mcp.Description("Traffic direction: BOTH (RX and TX), RX (inbound), or TX (outbound).")),
+		mcp.WithNumber("time_seconds", mcp.DefaultNumber(180), mcp.Min(1), mcp.Max(86400), mcp.Description("Capture duration in seconds (default 180, maximum 86400). The web UI caps this at 180, but the SLP interface accepts larger values; actual duration is bounded by router capture memory.")),
+		mcp.WithString("src_cidr", mcp.Description("Optional source IP/CIDR filter, e.g. 192.168.0.36/32 or 192.168.0.0/24. Leave empty for no filter.")),
+		mcp.WithString("dst_cidr", mcp.Description("Optional destination IP/CIDR filter, same format as src_cidr.")),
+		mcp.WithNumber("src_port", mcp.Min(0), mcp.Max(65535), mcp.Description("Optional source port filter (1-65535); omit or 0 for no filter.")),
+		mcp.WithNumber("dst_port", mcp.Min(0), mcp.Max(65535), mcp.Description("Optional destination port filter (1-65535); omit or 0 for no filter.")),
+		mcp.WithString("protocol", mcp.DefaultString("ALL"), mcp.Enum("ALL", "TCP", "UDP", "ICMP"), mcp.Description("Optional protocol filter (default ALL).")),
+		mcp.WithBoolean("confirm", mcp.DefaultBool(false), mcp.Description("Must be true to acknowledge starting the capture.")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !request.GetBool("confirm", false) {
+			return toolError(errors.New("confirm=true is required for capture_start"))
+		}
+		result, err := b.CaptureStart(ctx, CaptureOptions{
+			Interfaces:  request.GetString("interfaces", "ALL"),
+			Direction:   request.GetString("direction", "BOTH"),
+			TimeSeconds: request.GetInt("time_seconds", 180),
+			SrcCIDR:     request.GetString("src_cidr", ""),
+			DstCIDR:     request.GetString("dst_cidr", ""),
+			SrcPort:     request.GetInt("src_port", 0),
+			DstPort:     request.GetInt("dst_port", 0),
+			Protocol:    request.GetString("protocol", "ALL"),
+		})
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("capture_status",
+		mcp.WithDescription("Read the router capture state (capture_status 1 = capturing, 0 = idle) and the state of this server's most recent capture.start request. Read-only."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := b.CaptureStatus(ctx)
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("capture_stop",
+		mcp.WithDescription("Stop the running router capture via SLP capture.stop and wait briefly until capture_status returns to 0. Requires TPLINK_MCP_ALLOW_WRITE=true and confirm=true."),
+		mcp.WithBoolean("confirm", mcp.DefaultBool(false), mcp.Description("Must be true to acknowledge stopping the capture.")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !request.GetBool("confirm", false) {
+			return toolError(errors.New("confirm=true is required for capture_stop"))
+		}
+		result, err := b.CaptureStop(ctx)
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("capture_download",
+		mcp.WithDescription("Download the current router capture file (router's /admin/system/download_capture) to a local path after the capture has stopped, and verify the pcap/pcapng file header. Refuses while capture_status is 1."),
+		mcp.WithString("output_path", mcp.Description("Optional local destination path. Defaults to a timestamped .pcap file in the OS temp directory.")),
+		mcp.WithBoolean("overwrite", mcp.DefaultBool(false), mcp.Description("Replace output_path when it already exists (default false).")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := b.CaptureDownload(ctx, request.GetString("output_path", ""), request.GetBool("overwrite", false))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
 	})
 }

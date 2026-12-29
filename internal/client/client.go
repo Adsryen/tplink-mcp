@@ -44,6 +44,16 @@ func (e *APIError) AuthenticationExpired() bool {
 	return e.Code == -40401 || e.Code == -40402 || e.Code == -40403
 }
 
+// HTTPStatusError reports a non-2xx router HTTP response without echoing the
+// request URL, which carries the session token on this firmware.
+type HTTPStatusError struct {
+	Status int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("router returned HTTP status %d", e.Status)
+}
+
 // Client serializes its session independently of resource-level operations.
 // Use WithLock around an entire read-modify-write-save resource operation.
 type Client struct {
@@ -245,7 +255,15 @@ func (c *Client) request(ctx context.Context, payload map[string]any) (map[strin
 	}
 	result, err := c.post(ctx, "/stok="+c.stok+"/ds", payload)
 	var apiErr *APIError
-	if errors.As(err, &apiErr) && apiErr.AuthenticationExpired() {
+	var httpErr *HTTPStatusError
+	expired := errors.As(err, &apiErr) && apiErr.AuthenticationExpired()
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized {
+		// Some firmware revisions answer an expired session with HTTP 401
+		// instead of a firmware error code; one re-login is still safe because
+		// the request was rejected before execution.
+		expired = true
+	}
+	if expired {
 		c.stok = ""
 		if err := c.login(ctx, c.config.Username, c.config.Password); err != nil {
 			return nil, err
@@ -297,7 +315,7 @@ func (c *Client) post(ctx context.Context, path string, payload map[string]any) 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("router returned HTTP status %d", response.StatusCode)
+		return nil, &HTTPStatusError{Status: response.StatusCode}
 	}
 	const maximumResponseBytes = 16 << 20
 	content, err := io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))

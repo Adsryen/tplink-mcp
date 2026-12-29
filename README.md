@@ -4,7 +4,7 @@
 
 面向 **TP-LINK TL-ER6220T**（v1.0）的本地[模型上下文协议](https://modelcontextprotocol.io)（MCP）服务器。
 它直接调用路由器本地 SLP API，不依赖云账号，让 Claude Desktop、Claude Code、Cursor、Codex 等 MCP 客户端
-读取并（显式开启后）修改路由器配置。
+读取并（显式开启后）修改路由器配置，也支持在 WAN/VPN 接口抓包并下载 pcap 文件。
 
 本项目派生自 [chang196700/terraform-provider-tplinkrouter](https://github.com/chang196700/terraform-provider-tplinkrouter)，
 复用了它经过实测的 SLP 协议客户端和 155 个资源规格（网络、安全、行为管控、系统等），并按 MPL-2.0 保留原版权与许可。
@@ -22,12 +22,17 @@
 | `router_query` | 发送任意 SLP `get` 请求（只读），适合规格未覆盖的模块 |
 | `router_mutate` | 发送 `set` / `add` / `delete` / `do` 写请求，需写入门控 + `confirm=true`，可选 `save=true` |
 | `save_config` | 保存整份运行配置（同样影响本服务器之外产生的未保存修改），需写入门控 + `confirm=true` |
+| `capture_start` | 开始在 WAN/VPN 接口抓包：`interfaces`（默认 ALL）、`direction`（BOTH/RX/TX）、`time_seconds`（1–86400，默认 180）、源/目的 IP 或 CIDR、源/目的端口、协议过滤。需写入门控 + `confirm=true`，非阻塞返回 |
+| `capture_status` | 查询抓包状态（`capturing` 为 true 表示抓包中）及本服务器最近一次开始请求的状态 |
+| `capture_stop` | 停止抓包并等待状态回到空闲，需写入门控 + `confirm=true` |
+| `capture_download` | 抓包停止后下载抓包文件到本地（默认系统临时目录下 `tplink-capture-*.pcap`），校验 pcap/pcapng 文件头后返回路径、字节数和格式 |
 
 ## 安全模型
 
 - 默认**只读**：服务端启动时 `TPLINK_MCP_ALLOW_WRITE` 未设为 true，写工具一律拒绝；同时 SLP 客户端本身也处于只读模式（read-only，双重门控）。
 - 写入需 `TPLINK_MCP_ALLOW_WRITE=true` 且每次调用带 `confirm=true`。
 - 写操作只改运行配置，不会自动持久化；除非调用 `save_config` 或在 `router_mutate` 中传 `save=true`。
+- `capture_start` / `capture_stop` 同样需要写入门控和 `confirm=true`（抓包是诊断动作，不改路由器配置）；`capture_download` 只读取抓包文件并写入本地，不需要写入门控。
 - 凭据只从环境变量或显式 dotenv 文件读取，不写入日志、不落盘。
 - `--http` 模式没有内置鉴权，请只绑定 `127.0.0.1` 或可信内网，不要直接暴露到公网。
 
@@ -111,6 +116,26 @@ tplink-mcp.exe --http 127.0.0.1:8765
    `{"method":"set","<module>":{"...":"..."}}`。表类资源的 `add`/`set`/`delete` 载荷结构可参考 `internal/catalog` 与上游 Terraform Provider 生成的 `docs/`（上游仓库）。
 5. 调用 `save_config`（或写入时 `save=true`）持久化；不保存则重启后丢失。
 
+## 抓包
+
+抓包工具使用路由器自带的 SLP 抓包接口：
+
+| 动作 | 底层调用 |
+|---|---|
+| 开始 | `method=do`，`{"capture":{"start":{...}}}` |
+| 状态 | `method=get`，`{"capture":{"table":"status"}}`（`capture_status`：1 抓包中 / 0 空闲） |
+| 停止 | `method=do`，`{"capture":{"stop":{}}}` |
+| 可用性检查 | `method=get`，`{"capture":{"table":"check"}}` |
+| 下载 | `GET /stok=<会话>/admin/system/download_capture` |
+
+使用要点：
+
+- **时长**：Web 页面输入框限制 1–180 秒只是前端校验；固件接口接受更大的 `time_seconds`（已实测 `181` 秒被接受并开始抓包）。实际抓包能持续多久、文件能有多大，受路由器抓包内存限制（页面有“内存不足，抓包中止”提示）；长时间高流量抓包建议加过滤条件或分段下载。
+- **全流量**：`interfaces=ALL`、`direction=BOTH`、不填任何 IP/端口/协议过滤即抓取所有 WAN/VPN 接口的收发流量。Web 的接口选项来自 WAN/VPN 区域，因此这是路由器 WAN/VPN 层面，不是交换机端口镜像；内网东西向流量请在交换机做端口镜像或在主机上抓包。
+- **非阻塞**：`capture_start` 使用独立会话发起长请求并立即返回；之后用 `capture_status` 轮询，`capture_stop` 提前结束，`capture_download` 下载。抓包期间不要重复开始。
+- **示例流程**：`capture_start(confirm=true, time_seconds=600, dst_cidr="192.168.0.0/24", protocol="TCP")` → 轮询 `capture_status` → 自动结束或 `capture_stop(confirm=true)` → `capture_download(output_path="D:\\captures\\wan.pcap")`。
+- **会话提示**：在浏览器退出管理员登录后，MCP 的旧会话可能返回 HTTP 401。客户端现在会对 HTTP 401 自动重登并重试一次；必要时重启 MCP 子进程即可恢复。
+
 ## 开发与测试
 
 ```bash
@@ -126,9 +151,11 @@ gofmt -l .
 ```
 main.go                       标准输入输出 / 可流式 HTTP 入口
 internal/client/              SLP 协议客户端（登录、查询/修改、保存、密码编码）
+internal/client/capture.go    抓包文件下载
 internal/catalog/             155 个 TL-ER6220T 资源规格与读取适配器
 internal/mcpserver/config.go  环境变量与写入门控
 internal/mcpserver/backend.go 设备发现、规格化读取、原始读写、保存
+internal/mcpserver/capture.go 抓包开始/状态/停止/下载
 internal/mcpserver/tools.go   MCP 工具注册与传输
 ```
 

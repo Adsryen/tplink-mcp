@@ -25,6 +25,8 @@ type Backend struct {
 	hardware     string
 	firmware     string
 	capabilities map[string]bool
+	captureMu    sync.Mutex
+	captureTask  *captureTask
 }
 
 func NewBackend(c *client.Client, allowWrite bool) *Backend {
