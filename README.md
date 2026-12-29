@@ -1,8 +1,8 @@
 # tplink-mcp
 
-[![Test](https://github.com/Adsryen/tplink-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/Adsryen/tplink-mcp/actions/workflows/test.yml)
+[![测试](https://github.com/Adsryen/tplink-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/Adsryen/tplink-mcp/actions/workflows/test.yml)
 
-面向 **TP-LINK TL-ER6220T**（v1.0）的本地 [Model Context Protocol](https://modelcontextprotocol.io) 服务器。
+面向 **TP-LINK TL-ER6220T**（v1.0）的本地[模型上下文协议](https://modelcontextprotocol.io)（MCP）服务器。
 它直接调用路由器本地 SLP API，不依赖云账号，让 Claude Desktop、Claude Code、Cursor、Codex 等 MCP 客户端
 读取并（显式开启后）修改路由器配置。
 
@@ -15,17 +15,17 @@
 
 | 工具 | 说明 |
 |---|---|
-| `router_info` | 设备型号、硬件/固件版本、固件开放的模块（capabilities）、未保存配置状态 |
+| `router_info` | 设备型号、硬件/固件版本、固件开放的模块（能力列表）、未保存配置状态 |
 | `list_resources` | 列出资源规格，支持 `query` 关键字、`category` 分类、`include_fields`、`limit` |
-| `describe_resource` | 查看单个资源的模式（settings/entry/existing/ruleset）、module/table/section、字段 wire 名、枚举、读写属性 |
-| `read_resource` | 按规格读取实时状态：settings 返回 `wire 字段 -> 值`；表类资源返回带稳定 `id` 的行，可用 `id` 过滤；`raw=true` 返回完整模块响应 |
+| `describe_resource` | 查看单个资源的模式（设置类 settings、条目类 entry、已有对象类 existing、规则集类 ruleset）、所在模块/表/分区、字段的协议原名、枚举值、读写属性 |
+| `read_resource` | 按规格读取实时状态：设置类资源返回“协议字段 -> 值”的映射；表类资源返回带稳定 `id` 的行，可用 `id` 过滤；`raw=true` 返回完整模块响应 |
 | `router_query` | 发送任意 SLP `get` 请求（只读），适合规格未覆盖的模块 |
 | `router_mutate` | 发送 `set` / `add` / `delete` / `do` 写请求，需写入门控 + `confirm=true`，可选 `save=true` |
 | `save_config` | 保存整份运行配置（同样影响本服务器之外产生的未保存修改），需写入门控 + `confirm=true` |
 
 ## 安全模型
 
-- 默认**只读**：服务端启动时 `TPLINK_MCP_ALLOW_WRITE` 未设为 true，写工具一律拒绝；同时 SLP 客户端本身也处于 read-only 模式（双重门控）。
+- 默认**只读**：服务端启动时 `TPLINK_MCP_ALLOW_WRITE` 未设为 true，写工具一律拒绝；同时 SLP 客户端本身也处于只读模式（read-only，双重门控）。
 - 写入需 `TPLINK_MCP_ALLOW_WRITE=true` 且每次调用带 `confirm=true`。
 - 写操作只改运行配置，不会自动持久化；除非调用 `save_config` 或在 `router_mutate` 中传 `save=true`。
 - 凭据只从环境变量或显式 dotenv 文件读取，不写入日志、不落盘。
@@ -53,10 +53,10 @@ go build -o tplink-mcp .
 | `TPLINK_ROUTER_ENV_FILE` | — | 可选 dotenv 路径，读取其中的 `USERNAME` / `PASSWORD`；环境变量优先 |
 | `TPLINK_ROUTER_INSECURE_SKIP_VERIFY` | `false` | 跳过自签证书校验（固件默认自签证书，通常需要 `true`） |
 | `TPLINK_ROUTER_ALLOW_LEGACY_TLS` | `false` | 启用固件要求的 TLS 1.2 RSA AES-GCM 套件，通常需要 `true` |
-| `TPLINK_ROUTER_TIMEOUT` | `30s` | 单次请求超时，Go duration 格式 |
+| `TPLINK_ROUTER_TIMEOUT` | `30s` | 单次请求超时，Go 时长格式（如 30s） |
 | `TPLINK_MCP_ALLOW_WRITE` | `false` | 写入门控；`true` 才允许 `router_mutate` / `save_config` |
 
-如果 HTTPS 握手仍失败，可把 endpoint 改成 `http://192.168.1.1`（上游已验证固件支持本地 HTTP）。
+如果 HTTPS 握手仍失败，可把路由器地址改成 `http://192.168.1.1`（上游已验证固件支持本地 HTTP）。
 
 `.env` 文件示例（仅通过 `TPLINK_ROUTER_ENV_FILE` 指定时才读取）：
 
@@ -68,16 +68,16 @@ PASSWORD=change-me
 ## 运行
 
 ```bash
-# 默认：stdio（给 Claude Desktop / Cursor / Codex 等本地 MCP 客户端使用）
+# 默认：标准输入输出模式（stdio，供 Claude Desktop / Cursor / Codex 等本地 MCP 客户端使用）
 tplink-mcp.exe
 
-# 可选：Streamable HTTP，MCP 端点为 http://127.0.0.1:8765/mcp
+# 可选：可流式 HTTP（Streamable HTTP），MCP 端点为 http://127.0.0.1:8765/mcp
 tplink-mcp.exe --http 127.0.0.1:8765
 ```
 
 查看版本：`tplink-mcp.exe --version`。
 
-### MCP 客户端配置（stdio 示例）
+### MCP 客户端配置示例（标准输入输出模式）
 
 ```json
 {
@@ -100,7 +100,7 @@ tplink-mcp.exe --http 127.0.0.1:8765
 若使用 dotenv，把 `TPLINK_ROUTER_USERNAME` / `TPLINK_ROUTER_PASSWORD` 换成 `"TPLINK_ROUTER_ENV_FILE": "C:\\path\\to\\.env"`。
 更多示例见 [examples/mcp.json](examples/mcp.json)。
 
-使用 HTTP 传输的客户端直接连接 `http://127.0.0.1:8765/mcp`（Streamable HTTP）。
+使用 HTTP 传输方式的客户端直接连接 `http://127.0.0.1:8765/mcp`（可流式 HTTP，Streamable HTTP）。
 
 ## 使用流程
 
@@ -119,13 +119,13 @@ go vet ./...
 gofmt -l .
 ```
 
-测试使用 `httptest` 模拟 SLP 路由器，覆盖设备发现、settings 读取、表分页读取、按 id 过滤、资源列表、写入门控与保存流程。
+测试使用 `httptest` 模拟 SLP 路由器，覆盖设备发现、设置类资源读取、表分页读取、按 id 过滤、资源列表、写入门控与保存流程。
 
 目录结构：
 
 ```
-main.go                       stdio / Streamable HTTP 入口
-internal/client/              SLP 协议客户端（登录、Query/Mutate、Save、密码编码）
+main.go                       标准输入输出 / 可流式 HTTP 入口
+internal/client/              SLP 协议客户端（登录、查询/修改、保存、密码编码）
 internal/catalog/             155 个 TL-ER6220T 资源规格与读取适配器
 internal/mcpserver/config.go  环境变量与写入门控
 internal/mcpserver/backend.go 设备发现、规格化读取、原始读写、保存
@@ -141,5 +141,5 @@ internal/mcpserver/tools.go   MCP 工具注册与传输
 
 ## 许可与致谢
 
-[Mozilla Public License 2.0](LICENSE)，原版权归 chang196700 及上游贡献者所有；本仓库对 `internal/client`、`internal/catalog` 的修改同样按 MPL-2.0 发布。
+[Mozilla 公共许可证 2.0（MPL-2.0）](LICENSE)，原版权归 chang196700 及上游贡献者所有；本仓库对 `internal/client`、`internal/catalog` 的修改同样按 MPL-2.0 发布。
 上游项目：[terraform-provider-tplinkrouter](https://github.com/chang196700/terraform-provider-tplinkrouter)。
