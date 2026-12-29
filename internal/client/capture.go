@@ -5,13 +5,23 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 )
 
 // Clone returns an independent client with the same settings and its own
 // session. The capture start request blocks on the router until the capture
 // ends, so it must not share the session lock of the regular query client.
 func (c *Client) Clone() (*Client, error) {
-	return New(c.config)
+	return c.CloneWithTimeout(c.config.Timeout)
+}
+
+// CloneWithTimeout is Clone with a different per-request timeout, used so the
+// long-running capture.start request is not cut short by the normal query
+// timeout.
+func (c *Client) CloneWithTimeout(timeout time.Duration) (*Client, error) {
+	config := c.config
+	config.Timeout = timeout
+	return New(config)
 }
 
 // DownloadCapture streams the router's current capture file to w. The caller

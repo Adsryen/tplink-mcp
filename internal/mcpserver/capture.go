@@ -234,11 +234,12 @@ func (b *Backend) CaptureStart(ctx context.Context, opts CaptureOptions) (map[st
 		return nil, errors.New("router is already capturing; stop the current capture first")
 	}
 
-	captureClient, err := b.client.Clone()
+	seconds, _ := strconv.Atoi(wireString(start["time"]))
+	wait := time.Duration(seconds)*time.Second + 2*time.Minute
+	captureClient, err := b.client.CloneWithTimeout(wait)
 	if err != nil {
 		return nil, err
 	}
-	seconds, _ := strconv.Atoi(wireString(start["time"]))
 	task := &captureTask{done: make(chan struct{}), started: time.Now(), timeSeconds: seconds}
 	b.captureMu.Lock()
 	b.captureTask = task
@@ -250,7 +251,6 @@ func (b *Backend) CaptureStart(ctx context.Context, opts CaptureOptions) (map[st
 		defer captureClient.Close()
 		// Deliberately no Logout: the extra session must not invalidate the
 		// session the main client keeps using for queries.
-		wait := time.Duration(seconds)*time.Second + 2*time.Minute
 		requestCtx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		response, err := captureClient.Mutate(requestCtx, payload)
