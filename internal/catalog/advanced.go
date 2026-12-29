@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/chang196700/terraform-provider-tplinkrouter/internal/client"
+	"github.com/Adsryen/tplink-mcp/internal/client"
 	"strconv"
 	"strings"
 )
@@ -522,4 +522,3 @@ func AdvancedSpecs() []Spec {
 	}
 	return specs
 }
-

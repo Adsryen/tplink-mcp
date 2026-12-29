@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/chang196700/terraform-provider-tplinkrouter/internal/client"
+	"github.com/Adsryen/tplink-mcp/internal/client"
 )
 
 // readDNSGlobal uses the names form used by dns_proxy.htm. A singleton DNS
@@ -115,4 +115,3 @@ func SystemSpecs() []Spec {
 	specs = append(specs, cloud, ha)
 	return specs
 }
-

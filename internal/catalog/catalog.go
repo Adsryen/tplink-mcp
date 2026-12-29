@@ -4,7 +4,7 @@ package catalog
 
 import (
 	"context"
-	"github.com/chang196700/terraform-provider-tplinkrouter/internal/client"
+	"github.com/Adsryen/tplink-mcp/internal/client"
 )
 
 type Kind string
@@ -125,4 +125,3 @@ func All() []Spec {
 	specs = append(specs, SystemSpecs()...)
 	return specs
 }
-

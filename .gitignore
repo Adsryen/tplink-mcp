@@ -3,11 +3,7 @@
 !.env.example
 .cache/
 dist/
-.terraform/
-*.tfstate
-*.tfstate.*
-*.tfplan
-crash.log
-crash.*.log
-terraform.rc
+tplink-mcp
+tplink-mcp-*
 *.exe
+*.test
