@@ -11,6 +11,8 @@
 
 > 非 TP-LINK 官方项目。上游协议按 TL-ER6220T v1.0 固件 `1.2.2 Build 240829 Rel.70225n` 建立；本仓库在当前设备固件 `1.2.3 Build 250318 Rel.56586n` 上验证了读取、写入、抓包、流量统计和配置备份。其它硬件/固件版本请先只读验证。
 
+相关项目：[tplink-switch-mcp](https://github.com/Adsryen/tplink-switch-mcp) —— 面向 TP-LINK TL-SH5428 三层网管交换机的 SSH CLI MCP 服务器。
+
 ## 功能
 
 | 工具 | 说明 |
