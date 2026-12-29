@@ -22,7 +22,14 @@ type Config struct {
 	// AllowWrite gates every mutating tool. It defaults to false so a freshly
 	// started server can only read unless the operator opts in explicitly.
 	AllowWrite bool
-	Timeout    time.Duration
+	// AutoBackup snapshots the router configuration before each write. It is
+	// enabled by default and can be turned off with TPLINK_MCP_AUTO_BACKUP=false.
+	AutoBackup bool
+	// BackupDir overrides the local backup directory.
+	BackupDir string
+	// AllowRestore gates config_restore in addition to AllowWrite.
+	AllowRestore bool
+	Timeout      time.Duration
 }
 
 func envOr(key, fallback string) string {
@@ -41,6 +48,21 @@ func envBool(key string) bool {
 	}
 }
 
+func envBoolDefault(key string, fallback bool) bool {
+	value, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
 // ConfigFromEnv reads TPLINK_ROUTER_* connection settings and the
 // TPLINK_MCP_ALLOW_WRITE write gate.
 func ConfigFromEnv() (Config, error) {
@@ -52,6 +74,9 @@ func ConfigFromEnv() (Config, error) {
 		Insecure:       envBool("TPLINK_ROUTER_INSECURE_SKIP_VERIFY"),
 		AllowLegacyTLS: envBool("TPLINK_ROUTER_ALLOW_LEGACY_TLS"),
 		AllowWrite:     envBool("TPLINK_MCP_ALLOW_WRITE"),
+		AutoBackup:     envBoolDefault("TPLINK_MCP_AUTO_BACKUP", true),
+		BackupDir:      strings.TrimSpace(os.Getenv("TPLINK_MCP_BACKUP_DIR")),
+		AllowRestore:   envBool("TPLINK_MCP_ALLOW_RESTORE"),
 		Timeout:        30 * time.Second,
 	}
 	if raw := strings.TrimSpace(os.Getenv("TPLINK_ROUTER_TIMEOUT")); raw != "" {

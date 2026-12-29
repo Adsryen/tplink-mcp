@@ -17,16 +17,19 @@ import (
 // Backend wraps the SLP client with the spec-driven read helpers extracted
 // from the upstream Terraform provider, plus capability discovery.
 type Backend struct {
-	client       *client.Client
-	allowWrite   bool
-	mu           sync.Mutex
-	discovered   bool
-	model        string
-	hardware     string
-	firmware     string
-	capabilities map[string]bool
-	captureMu    sync.Mutex
-	captureTask  *captureTask
+	client            *client.Client
+	allowWrite        bool
+	mu                sync.Mutex
+	discovered        bool
+	model             string
+	hardware          string
+	firmware          string
+	capabilities      map[string]bool
+	captureMu         sync.Mutex
+	captureTask       *captureTask
+	autoBackupEnabled bool
+	backupDir         string
+	allowRestore      bool
 }
 
 func NewBackend(c *client.Client, allowWrite bool) *Backend {
@@ -548,6 +551,9 @@ func (b *Backend) RawMutate(ctx context.Context, payload map[string]any, save bo
 	default:
 		return nil, fmt.Errorf("payload.method must be one of set, add, delete, do")
 	}
+	if _, err := b.autoBackup(ctx); err != nil {
+		return nil, fmt.Errorf("automatic backup before write failed, write aborted: %w", err)
+	}
 	var response map[string]any
 	err := b.client.WithLock(ctx, func() error {
 		result, err := b.client.Mutate(ctx, payload)
@@ -570,6 +576,9 @@ func (b *Backend) RawMutate(ctx context.Context, payload map[string]any, save bo
 func (b *Backend) SaveConfig(ctx context.Context) error {
 	if !b.allowWrite {
 		return fmt.Errorf("writes are disabled; start the server with TPLINK_MCP_ALLOW_WRITE=true to enable save")
+	}
+	if _, err := b.autoBackup(ctx); err != nil {
+		return fmt.Errorf("automatic backup before save failed, save aborted: %w", err)
 	}
 	return b.client.WithLock(ctx, func() error { return b.client.Save(ctx) })
 }

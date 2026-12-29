@@ -49,13 +49,20 @@ func New(cfg Config, version string) (*Server, error) {
 		return nil, err
 	}
 	b := NewBackend(c, cfg.AllowWrite)
+	b.autoBackupEnabled = cfg.AutoBackup
+	b.backupDir = cfg.BackupDir
+	b.allowRestore = cfg.AllowRestore
 	s := server.NewMCPServer("tplink-mcp", version,
 		server.WithToolCapabilities(false),
+		server.WithResourceCapabilities(false, false),
+		server.WithPromptCapabilities(false),
 		server.WithRecovery(),
 		server.WithInstructions(instructions),
 	)
 	srv := &Server{mcp: s, backend: b}
 	srv.registerTools()
+	srv.registerResources()
+	srv.registerPrompts()
 	return srv, nil
 }
 
@@ -264,6 +271,8 @@ func (s *Server) registerTools() {
 		mcp.WithNumber("src_port", mcp.Min(0), mcp.Max(65535), mcp.Description("Optional source port filter (1-65535); omit or 0 for no filter.")),
 		mcp.WithNumber("dst_port", mcp.Min(0), mcp.Max(65535), mcp.Description("Optional destination port filter (1-65535); omit or 0 for no filter.")),
 		mcp.WithString("protocol", mcp.DefaultString("ALL"), mcp.Enum("ALL", "TCP", "UDP", "ICMP"), mcp.Description("Optional protocol filter (default ALL).")),
+		mcp.WithNumber("segments", mcp.DefaultNumber(1), mcp.Min(1), mcp.Max(60), mcp.Description("Number of capture segments (default 1, max 60). Each segment lasts time_seconds; segments > 1 requires download_dir.")),
+		mcp.WithString("download_dir", mcp.Description("Optional local directory; each finished segment is downloaded there as capture-<timestamp>-segNN.pcap.")),
 		mcp.WithBoolean("confirm", mcp.DefaultBool(false), mcp.Description("Must be true to acknowledge starting the capture.")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -280,6 +289,8 @@ func (s *Server) registerTools() {
 			SrcPort:     request.GetInt("src_port", 0),
 			DstPort:     request.GetInt("dst_port", 0),
 			Protocol:    request.GetString("protocol", "ALL"),
+			Segments:    request.GetInt("segments", 1),
+			DownloadDir: request.GetString("download_dir", ""),
 		})
 		if err != nil {
 			return toolError(err)
@@ -325,6 +336,106 @@ func (s *Server) registerTools() {
 		mcp.WithDestructiveHintAnnotation(false),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		result, err := b.CaptureDownload(ctx, request.GetString("output_path", ""), request.GetBool("overwrite", false))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("config_backup",
+		mcp.WithDescription("Download the router configuration archive (.bin) to a local file and return its path, size, and SHA-256. Works in read-only mode. With no output_path it saves under the backup directory (default ~/.tplink-mcp/backups, override with TPLINK_MCP_BACKUP_DIR)."),
+		mcp.WithString("output_path", mcp.Description("Optional local destination file path.")),
+		mcp.WithBoolean("overwrite", mcp.DefaultBool(false), mcp.Description("Replace output_path when it already exists (default false).")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := b.ConfigBackup(ctx, request.GetString("output_path", ""), request.GetBool("overwrite", false))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("config_restore",
+		mcp.WithDescription("Upload a saved configuration archive (.bin) to restore the router. The router reboots and the connection drops. Requires TPLINK_MCP_ALLOW_WRITE=true, TPLINK_MCP_ALLOW_RESTORE=true, confirm=true and confirmation exactly \"RESTORE-CONFIG\". A safety backup of the current configuration is saved first."),
+		mcp.WithString("backup_path", mcp.Required(), mcp.Description("Local path to the .bin file to restore.")),
+		mcp.WithBoolean("confirm", mcp.DefaultBool(false), mcp.Description("Must be true to acknowledge the restore.")),
+		mcp.WithString("confirmation", mcp.Description("Must be exactly RESTORE-CONFIG to acknowledge that the router will reboot and overwrite its configuration.")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !request.GetBool("confirm", false) {
+			return toolError(errors.New("confirm=true is required for config_restore"))
+		}
+		result, err := b.ConfigRestore(ctx, request.GetString("backup_path", ""), request.GetString("confirmation", ""))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("ip_traffic_stats",
+		mcp.WithDescription("Return the busiest IPs by current throughput from the router's IP traffic statistics (ipstat_list). The 8000+ row table is sorted by rx+tx and trimmed. Rates are KB/s. Read-only."),
+		mcp.WithNumber("limit", mcp.DefaultNumber(20), mcp.Min(1), mcp.Max(200), mcp.Description("Maximum rows to return (default 20, max 200).")),
+		mcp.WithNumber("min_kBps", mcp.DefaultNumber(0), mcp.Min(0), mcp.Description("Only include IPs whose rx+tx is at least this many KB/s.")),
+		mcp.WithString("ip_prefix", mcp.Description("Optional IP prefix filter, e.g. 192.168.0.")),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := b.IPTrafficStats(ctx, request.GetInt("limit", 20), request.GetFloat("min_kBps", 0), request.GetString("ip_prefix", ""))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("session_limit_monitor",
+		mcp.WithDescription("Read session_limits.limit_stat: per-IP current/maximum connection counts from the router's 会话监控 page. Rows exist only for IP groups that have a session-limit rule. Read-only."),
+		mcp.WithNumber("limit", mcp.DefaultNumber(100), mcp.Min(1), mcp.Max(500), mcp.Description("Maximum rows to return (default 100, max 500).")),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := b.SessionLimitMonitor(ctx, request.GetInt("limit", 100))
+		if err != nil {
+			return toolError(err)
+		}
+		return toolJSON(result)
+	})
+
+	s.mcp.AddTool(mcp.NewTool("write_resource",
+		mcp.WithDescription("Build a spec-aware write payload and optionally send it. Supports action=set for settings resources and action=add for entry/ruleset rows. Values use catalog field names or wire names; required fields, enums and basic formats are validated and known firmware defaults (IP group ip_proto/flag/ref, webfilter group string and time=Any, etc.) are filled. dry_run defaults to true and only returns the payload; set dry_run=false with confirm=true to write. Writes use router_mutate's automatic backup."),
+		mcp.WithString("name", mcp.Required(), mcp.Description("Resource name from list_resources.")),
+		mcp.WithString("action", mcp.Required(), mcp.Enum("set", "add"), mcp.Description("set = settings resource; add = new entry/ruleset row.")),
+		mcp.WithString("values", mcp.Required(), mcp.Description("JSON object of field values, e.g. {\"enabled\": true} for a settings resource or {\"name\": \"x\", \"members\": [...]} for a new row.")),
+		mcp.WithBoolean("dry_run", mcp.DefaultBool(true), mcp.Description("When true (default) only build and return the payload without sending anything.")),
+		mcp.WithBoolean("confirm", mcp.DefaultBool(false), mcp.Description("Must be true when dry_run=false.")),
+		mcp.WithBoolean("save", mcp.DefaultBool(false), mcp.Description("Persist pending configuration after a real write.")),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, err := request.RequireString("name")
+		if err != nil {
+			return toolError(err)
+		}
+		action, err := request.RequireString("action")
+		if err != nil {
+			return toolError(err)
+		}
+		rawValues, err := request.RequireString("values")
+		if err != nil {
+			return toolError(err)
+		}
+		values, err := parseJSONObject(rawValues)
+		if err != nil {
+			return toolError(err)
+		}
+		dryRun := request.GetBool("dry_run", true)
+		if !dryRun && !request.GetBool("confirm", false) {
+			return toolError(errors.New("confirm=true is required when dry_run=false"))
+		}
+		result, err := b.WriteResource(ctx, name, action, values, dryRun, request.GetBool("save", false))
 		if err != nil {
 			return toolError(err)
 		}

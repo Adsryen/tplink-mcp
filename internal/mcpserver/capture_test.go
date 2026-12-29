@@ -38,7 +38,7 @@ func TestBuildCaptureStartFilters(t *testing.T) {
 		t.Fatalf("buildCaptureStart: %v", err)
 	}
 	want := map[string]any{
-		"interfaces":  "GE1",
+		"interfaces":  "eth0",
 		"time":        "600",
 		"proto":       "17",
 		"src_ip_mask": "192.168.0.36/32",
@@ -58,6 +58,28 @@ func TestBuildCaptureStartFilters(t *testing.T) {
 	direction := start["direction"].([]string)
 	if len(direction) != 1 || direction[0] != "RX" {
 		t.Fatalf("unexpected direction: %+v", direction)
+	}
+}
+
+func TestNormalizeCaptureInterface(t *testing.T) {
+	cases := map[string]string{
+		"":      "ALL",
+		"ALL":   "ALL",
+		"all":   "ALL",
+		"GE1":   "eth0",
+		"GE2":   "eth1",
+		"GE3":   "eth2",
+		"GE4":   "eth3",
+		"10GE1": "eth5",
+		"10GE2": "eth4",
+		"eth5":  "eth5",
+		"ETH0":  "eth0",
+		"weird": "weird",
+	}
+	for input, want := range cases {
+		if got := normalizeCaptureInterface(input); got != want {
+			t.Fatalf("normalizeCaptureInterface(%q) = %q, want %q", input, got, want)
+		}
 	}
 }
 
